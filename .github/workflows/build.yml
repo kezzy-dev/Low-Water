@@ -1,0 +1,14 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - run: apk add --no-cache make gmp mpc1 mpfr4
+      - uses: actions/checkout@v5
+      - run: make
+      - uses: actions/upload-artifact@v6
+        with:
+          name: LOWWATER
+          path: EBOOT.PBP
