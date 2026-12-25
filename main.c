@@ -198,6 +198,23 @@ static void listener(float x,float z,float t){
     }
 }
 
+static int biglogo;
+static void logo(void){
+    static const unsigned char gl[7][7]={{16,16,16,16,16,16,31},{14,17,17,17,17,17,14},{17,17,17,21,21,27,17},
+        {14,17,17,31,17,17,17},{31,4,4,4,4,4,4},{31,16,16,30,16,16,31},{30,17,17,30,20,18,17}};
+    static const int wd[2][5]={{0,1,2},{2,3,4,5,6}}, len[2]={3,5};
+    typedef struct { unsigned c; float x,y,z; } S;
+    sceGuDisable(GU_TEXTURE_2D);
+    for(int pass=0;pass<2;pass++) for(int l=0;l<2;l++) for(int i=0;i<len[l];i++)
+    for(int r=0;r<7;r++) for(int k=0;k<5;k++) if(gl[wd[l][i]][r]&(16>>k)){
+        float x=34+i*36+k*6+(pass?0:3), y=22+l*52+r*6+(pass?0:3);
+        unsigned c=pass?(r<5?0xffbecdc8:0xff2838a0):0xff000000;
+        S *v=sceGuGetMemory(2*sizeof(S));
+        v[0]=(S){c,x,y,65535}; v[1]=(S){c,x+6,y+6,65535};
+        sceGuDrawArray(GU_SPRITES,GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_2D,2,0,v);
+    }
+    sceGuEnable(GU_TEXTURE_2D);
+}
 void gfx_frame(const State *g,float eye,float ex,float ez,float t,float power){
     cx=g->px; cz=g->pz; ce=eye; sn=sinf(g->yaw); cs=cosf(g->yaw); pw=power;
     sceGuStart(GU_DIRECT,list);
@@ -228,6 +245,7 @@ void gfx_frame(const State *g,float eye,float ex,float ez,float t,float power){
         }
     }
     listener(ex,ez,t);
+    if(biglogo) logo();
     sceGuFinish(); sceGuSync(0,0);
     pspDebugScreenSetOffset((int)draw);
 }
@@ -287,7 +305,7 @@ static const char *MAP0[MH]={
  "#K...B#F.#..B#T...B#",
  "####################"};
 
-enum { TITLE, PLAY, INV, DEAD, END };
+enum { TITLE, PLAY, INV, DEAD, END, PAUSE };
 static volatile int running=1;
 static State g,ck;
 static float ex,ez,msgt;
@@ -383,18 +401,38 @@ static void interact(void){
 }
 static void text(int x,int y,const char *s){ pspDebugScreenSetXY(x,y); pspDebugScreenPrintf("%s",s); }
 
+static const char *TM[4]={"NEW GAME","CONTINUE","CONTROLS","QUIT"};
+static const char *PM[3]={"RESUME","LOAD LAST SAVE","QUIT TO MENU"};
+static void menu(const char **it,int n,int sel,int x,int y){
+    for(int i=0;i<n;i++){
+        pspDebugScreenSetTextColor(i==sel?0xFF40E0FF:0xFF909898);
+        text(x,y+i*2,i==sel?">":" "); text(x+2,y+i*2,it[i]);
+    }
+    pspDebugScreenSetTextColor(0xFFB0C0C0);
+}
+static int load_game(void){
+    State s; if(!io("lowwater.sav",&s,sizeof s,0)) return 0;
+    g=ck=s; respawn(); screen=PLAY; say("Tape rewound."); return 1;
+}
+static void to_title(void){   /* menu backdrop: the creature waiting in the hall */
+    new_game(); g.px=7.4f; g.pz=5.5f; g.yaw=1.26f; ex=9.3f; ez=5.5f; msgt=0; screen=TITLE;
+}
 int main(void){
+    int sel=0,help=0,oldstick=0;
     sceKernelStartThread(sceKernelCreateThread("cb",cb_thread,0x11,0xFA0,0,0),0,0);
     sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     gfx_init(); audio_init();
     unlocked=io("unlock.bin",&unlocked,sizeof unlocked,0);
-    new_game();
+    to_title();
     SceCtrlData p; unsigned old=0; float t=0,stepT=0; int torch=1; char hud[80];
     const float dt=1.f/60;
     while(running){
         sceCtrlReadBufferPositive(&p,1);
         unsigned b=p.Buttons, hit=b&~old; old=b; t+=dt;
         float eye=.6f, power=0;
+        int stick=p.Ly<60?-1:p.Ly>196?1:0;
+        int dir=(hit&PSP_CTRL_UP)?-1:(hit&PSP_CTRL_DOWN)?1:(stick!=oldstick?stick:0);
+        oldstick=stick;
         if(screen==PLAY){
             float ax=(p.Lx-128)/128.f, ay=(128-p.Ly)/128.f;
             if(fabsf(ax)<.25f) ax=0;
@@ -419,28 +457,54 @@ int main(void){
             if(hit&PSP_CTRL_SQUARE) torch=!torch;
             if((hit&PSP_CTRL_TRIANGLE)&&g.cells){ g.cells--; g.batt=100; say("Fresh battery."); }
             if(hit&PSP_CTRL_SELECT) screen=INV;
+            if(hit&PSP_CTRL_START){ screen=PAUSE; sel=0; }
             if(torch&&!unlocked&&g.batt>0) g.batt-=.5f*dt;
             enemy(dt,noise);
             if(g.finale&&g.px<6){ screen=END; unlocked=1; io("unlock.bin",&unlocked,sizeof unlocked,1); }
         } else {
             audio_set(0,0,0);
+            if(msgt>0) msgt-=dt;
             if(screen==TITLE){
-                if(hit&PSP_CTRL_CROSS){ new_game(); screen=PLAY; }
-                if(hit&PSP_CTRL_CIRCLE){
-                    State s;
-                    if(io("lowwater.sav",&s,sizeof s,0)){ g=ck=s; respawn(); screen=PLAY; say("Tape rewound."); }
+                if(help){ if(hit&(PSP_CTRL_CROSS|PSP_CTRL_CIRCLE)) help=0; }
+                else {
+                    if(dir){ sel=(sel+dir+4)%4; audio_step(.6f); }
+                    if(hit&PSP_CTRL_CROSS){
+                        if(sel==0){ new_game(); torch=1; screen=PLAY; }
+                        else if(sel==1){ if(load_game()) torch=1; else say("No saved game yet."); }
+                        else if(sel==2) help=1;
+                        else running=0;
+                    }
                 }
+            } else if(screen==PAUSE){
+                if(dir){ sel=(sel+dir+3)%3; audio_step(.6f); }
+                if((hit&(PSP_CTRL_START|PSP_CTRL_CIRCLE))||((hit&PSP_CTRL_CROSS)&&sel==0)) screen=PLAY;
+                else if((hit&PSP_CTRL_CROSS)&&sel==1){ if(!load_game()) say("No saved game yet."); }
+                else if(hit&PSP_CTRL_CROSS){ sel=0; to_title(); }
             } else if(screen==INV){ if(hit&(PSP_CTRL_SELECT|PSP_CTRL_CIRCLE)) screen=PLAY; }
             else if(screen==DEAD){ if(hit&PSP_CTRL_CROSS){ g=ck; respawn(); screen=PLAY; } }
-            else if(hit&PSP_CTRL_START) screen=TITLE;
+            else if(hit&PSP_CTRL_START){ sel=0; to_title(); }
         }
         if(torch&&(g.batt>0||unlocked)) power=(!unlocked&&g.batt<15&&rand()%9==0)?.2f:1;
+        if(help||screen==INV) power=0;
+        biglogo=screen==TITLE&&!help;
         gfx_frame(&g,eye,ex,ez,t,power);
         pspDebugScreenSetTextColor(0xFFB0C0C0);
+        if((screen==TITLE||screen==PAUSE)&&msgt>0) text(2,31,msg);
         if(screen==TITLE){
-            text(29,10,"L O W   W A T E R");
-            text(22,20,"X: New shift    O: Load recording");
-            if(unlocked) text(23,23,"UNLOCKED: the endless torch");
+            if(help){
+                text(8,8,"CONTROLS");
+                text(8,11,"Analog / D-pad    walk and turn");
+                text(8,13,"R run (loud)      L crouch (quiet)");
+                text(8,15,"X use             SQUARE torch");
+                text(8,17,"TRIANGLE battery  SELECT satchel");
+                text(8,19,"START pause");
+                text(8,23,"Save at the green wall.     X: back");
+            } else {
+                menu(TM,4,sel,5,18);
+                if(unlocked) text(5,28,"UNLOCKED: the endless torch");
+            }
+        } else if(screen==PAUSE){
+            text(28,10,"- PAUSED -"); menu(PM,3,sel,26,14);
         } else if(screen==PLAY){
             snprintf(hud,sizeof hud,"TORCH %3d%%  CELLS %d  TAPES %d/3",unlocked?100:(int)(g.batt>0?g.batt:0),g.cells,g.tapes);
             text(1,1,hud);
